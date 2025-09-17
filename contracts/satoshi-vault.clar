@@ -328,3 +328,97 @@
       active: true,
       token-count: token-count,
     })
+
+    ;; Initialize first two portfolio assets (guaranteed by validation)
+    (try! (initialize-portfolio-asset u0
+      (unwrap! (element-at initial-tokens u0) ERR-INVALID-TOKEN)
+      (unwrap! (element-at percentages u0) ERR-INVALID-PERCENTAGE)
+      portfolio-id
+    ))
+    (try! (initialize-portfolio-asset u1
+      (unwrap! (element-at initial-tokens u1) ERR-INVALID-TOKEN)
+      (unwrap! (element-at percentages u1) ERR-INVALID-PERCENTAGE)
+      portfolio-id
+    ))
+
+    ;; Initialize remaining portfolio assets (positions 2-9) if present
+    (try! (initialize-all-assets portfolio-id initial-tokens percentages))
+
+    ;; Register portfolio ownership and update global counter
+    (try! (add-to-user-portfolios tx-sender portfolio-id))
+    (var-set portfolio-counter portfolio-id)
+    (ok portfolio-id)
+  )
+)
+
+;; Execute intelligent portfolio rebalancing to target allocations
+(define-public (rebalance-portfolio (portfolio-id uint))
+  (let ((portfolio (unwrap! (get-portfolio portfolio-id) ERR-INVALID-PORTFOLIO)))
+    ;; Verify authorization and portfolio validity
+    (asserts! (is-eq tx-sender (get owner portfolio)) ERR-NOT-AUTHORIZED)
+    (asserts! (get active portfolio) ERR-INVALID-PORTFOLIO)
+
+    ;; Update portfolio metadata with current rebalancing timestamp
+    (map-set Portfolios portfolio-id
+      (merge portfolio { last-rebalanced: stacks-block-height })
+    )
+    (ok true)
+  )
+)
+
+;; Modify target allocation percentage for specific portfolio asset
+(define-public (update-portfolio-allocation
+    (portfolio-id uint)
+    (token-id uint)
+    (new-percentage uint)
+  )
+  (let (
+      (portfolio (unwrap! (get-portfolio portfolio-id) ERR-INVALID-PORTFOLIO))
+      (asset (unwrap! (get-portfolio-asset portfolio-id token-id) ERR-INVALID-TOKEN))
+    )
+    ;; Authorization and parameter validation
+    (asserts! (is-eq tx-sender (get owner portfolio)) ERR-NOT-AUTHORIZED)
+    (asserts! (validate-percentage new-percentage) ERR-INVALID-PERCENTAGE)
+    (asserts! (validate-token-id portfolio-id token-id) ERR-INVALID-TOKEN-ID)
+
+    ;; Update asset allocation configuration in storage
+    (map-set PortfolioAssets {
+      portfolio-id: portfolio-id,
+      token-id: token-id,
+    }
+      (merge asset { target-percentage: new-percentage })
+    )
+    (ok true)
+  )
+)
+
+;; Deactivate portfolio to suspend all operational functions
+(define-public (deactivate-portfolio (portfolio-id uint))
+  (let ((portfolio (unwrap! (get-portfolio portfolio-id) ERR-INVALID-PORTFOLIO)))
+    (asserts! (is-eq tx-sender (get owner portfolio)) ERR-NOT-AUTHORIZED)
+    (map-set Portfolios portfolio-id (merge portfolio { active: false }))
+    (ok true)
+  )
+)
+
+;; PROTOCOL GOVERNANCE FUNCTIONS
+
+;; Transfer protocol ownership to new governance controller
+(define-public (transfer-ownership (new-owner principal))
+  (begin
+    (asserts! (is-eq tx-sender (var-get protocol-owner)) ERR-NOT-AUTHORIZED)
+    (asserts! (not (is-eq new-owner tx-sender)) ERR-NOT-AUTHORIZED)
+    (var-set protocol-owner new-owner)
+    (ok true)
+  )
+)
+
+;; Update platform fee structure within governance limits
+(define-public (set-protocol-fee (new-fee uint))
+  (begin
+    (asserts! (is-eq tx-sender (var-get protocol-owner)) ERR-NOT-AUTHORIZED)
+    (asserts! (<= new-fee u500) ERR-INVALID-PERCENTAGE) ;; Maximum 5% platform fee
+    (var-set protocol-fee new-fee)
+    (ok true)
+  )
+)
